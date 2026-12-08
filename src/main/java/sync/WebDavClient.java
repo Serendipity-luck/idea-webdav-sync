@@ -1,11 +1,13 @@
 package sync;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Set;
 
 /** Minimal WebDAV client with strong ETag optimistic locking and no auto-redirect. */
 public final class WebDavClient {
@@ -56,21 +58,42 @@ public final class WebDavClient {
         if (r.statusCode() == 200 || r.statusCode() == 204) return "Connected, ETag=" + strongEtag(r.headers().firstValue("ETag").orElse(null));
         throw new IOException("HTTP " + r.statusCode());
     }
+    private HttpResponse<InputStream> getSnapshot(String url, String user, String pass) throws IOException, InterruptedException {
+        var r = http.send(req(url, user, pass).header("Cache-Control", "no-cache").GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+        if (r.statusCode() == 200 || r.statusCode() == 404) return r;
+        try (var body = r.body()) {
+            throw new IOException("Download failed HTTP " + r.statusCode());
+        }
+    }
+    private static Snapshot readSnapshot(InputStream body) throws IOException {
+        return Snapshot.decode(Snapshot.bounded(body, Snapshot.MAX_ARCHIVE));
+    }
     public RemoteState download(String url, String user, String pass) throws IOException, InterruptedException {
-        var r = http.send(req(url, user, pass).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+        var r = getSnapshot(url, user, pass);
         try (var body = r.body()) {
             if (r.statusCode() == 404) { verifyDirectoryExists(url, user, pass); return new RemoteState(false, null, null); }
-            if (r.statusCode() != 200) throw new IOException("Download failed HTTP " + r.statusCode());
             String etag = strongEtag(r.headers().firstValue("ETag").orElse(null));
-            return new RemoteState(true, etag, Snapshot.decode(Snapshot.bounded(body, Snapshot.MAX_ARCHIVE)));
+            return new RemoteState(true, etag, readSnapshot(body));
+        }
+    }
+    /** 用于只读恢复导出。HTTP 404 表示没有可下载的快照。 */
+    public byte[] downloadForRestore(String url, String user, String pass, Set<SyncCategory> scope) throws IOException, InterruptedException {
+        SyncCategory.requireSelection(scope);
+        var r = getSnapshot(url, user, pass);
+        try (var body = r.body()) {
+            if (r.statusCode() == 404) return null;
+            return readSnapshot(body).filtered(scope).encode();
         }
     }
     public String upload(String url, String user, String pass, Snapshot snap, RemoteState expected) throws IOException, InterruptedException {
         if (expected == null) throw new IOException("Download and preview the remote version before uploading");
+        return uploadArchive(url, user, pass, snap.encode(), expected.exists(), expected.etag());
+    }
+    String uploadArchive(String url, String user, String pass, byte[] archive, boolean exists, String etag) throws IOException, InterruptedException {
         var b = req(url, user, pass).header("Content-Type", "application/octet-stream");
-        if (expected.exists()) b.header("If-Match", strongEtag(expected.etag()));
+        if (exists) b.header("If-Match", strongEtag(etag));
         else b.header("If-None-Match", "*");
-        var r = http.send(b.PUT(HttpRequest.BodyPublishers.ofByteArray(snap.encode())).build(), HttpResponse.BodyHandlers.discarding());
+        var r = http.send(b.PUT(HttpRequest.BodyPublishers.ofByteArray(archive)).build(), HttpResponse.BodyHandlers.discarding());
         if (r.statusCode() == 412) throw new IOException("Remote snapshot changed (HTTP 412); download and preview again");
         if (r.statusCode() != 200 && r.statusCode() != 201 && r.statusCode() != 204) throw new IOException("Upload failed HTTP " + r.statusCode());
         var head = http.send(req(url, user, pass).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
