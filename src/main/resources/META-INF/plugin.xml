@@ -2,9 +2,12 @@
   <id>local.idea.webdav.sync</id>
   <name>Personal Settings WebDAV Sync</name>
   <vendor>Local</vendor>
-  <description>Manual, reviewed synchronization of a restricted set of personal settings. Offline restore export only. Plugin list export only.</description>
+  <description>Manually upload or apply a restricted set of personal settings through WebDAV. Review conflicts, export restore archives, and view plugin lists.</description>
   <depends>com.intellij.modules.platform</depends>
   <extensions defaultExtensionNs="com.intellij">
     <applicationConfigurable parentId="tools" instance="sync.SyncConfigurable" id="sync.webdav" displayName="Personal Settings WebDAV Sync"/>
   </extensions>
+  <applicationListeners>
+    <listener class="sync.SyncExitListener" topic="com.intellij.ide.AppLifecycleListener"/>
+  </applicationListeners>
 </idea-plugin>

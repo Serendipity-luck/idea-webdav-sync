@@ -78,11 +78,16 @@ public final class WebDavClient {
     }
     /** 用于只读恢复导出。HTTP 404 表示没有可下载的快照。 */
     public byte[] downloadForRestore(String url, String user, String pass, Set<SyncCategory> scope) throws IOException, InterruptedException {
+        Snapshot snapshot = downloadReadOnly(url, user, pass, scope);
+        return snapshot == null ? null : snapshot.encode();
+    }
+    /** 校验整个远端设置包，只返回所选类别；只读操作不依赖 ETag。 */
+    public Snapshot downloadReadOnly(String url, String user, String pass, Set<SyncCategory> scope) throws IOException, InterruptedException {
         SyncCategory.requireSelection(scope);
         var r = getSnapshot(url, user, pass);
         try (var body = r.body()) {
             if (r.statusCode() == 404) return null;
-            return readSnapshot(body).filtered(scope).encode();
+            return readSnapshot(body).filtered(scope);
         }
     }
     public String upload(String url, String user, String pass, Snapshot snap, RemoteState expected) throws IOException, InterruptedException {

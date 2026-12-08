@@ -14,10 +14,21 @@ public final class ConfigStore {
         return exportSnapshot(plugins, EnumSet.allOf(SyncCategory.class));
     }
     public Snapshot exportSnapshot(String plugins, Set<SyncCategory> scope) throws IOException {
+        return exportSnapshot(plugins, scope, Map.of());
+    }
+    public Snapshot exportSnapshot(String plugins, Set<SyncCategory> scope,
+                                   Map<SyncCategory, String> activeSchemes) throws IOException {
         SyncCategory.requireSelection(scope);
+        Path realConfigDir = configDir.toRealPath();
         Map<String, byte[]> files = new TreeMap<>();
         var visitor = new SimpleFileVisitor<Path>() {
             private int total;
+
+            @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
+                if (!directory.toRealPath().equals(realConfigDir.resolve(configDir.relativize(directory))))
+                    throw new IOException("Redirected settings directory refused");
+                return FileVisitResult.CONTINUE;
+            }
 
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
                 String relative = configDir.relativize(file).toString().replace('\\', '/');
@@ -50,7 +61,9 @@ public final class ConfigStore {
             }
             Files.walkFileTree(directory, visitor);
         }
-        return Snapshot.decode(new Snapshot(files, scope.contains(SyncCategory.PLUGINS) ? plugins : null).encode());
+        var selectedSchemes = new EnumMap<SyncCategory, String>(SyncCategory.class);
+        activeSchemes.forEach((category, name) -> { if (scope.contains(category)) selectedSchemes.put(category, name); });
+        return Snapshot.decode(new Snapshot(files, scope.contains(SyncCategory.PLUGINS) ? plugins : null, selectedSchemes).encode());
     }
 
     public UploadPreview previewUpload(WebDavClient.RemoteState remote, String plugins, Set<SyncCategory> scope) throws IOException {

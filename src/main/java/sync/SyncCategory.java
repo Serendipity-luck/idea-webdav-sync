@@ -18,6 +18,18 @@ public enum SyncCategory {
     private final String zh, en;
     SyncCategory(String root, String zh, String en) { this.root = root; this.zh = zh; this.en = en; }
     public String label(boolean chinese) { return chinese ? zh : en; }
+    String selectionEntry() {
+        return switch (this) {
+            case KEYMAPS -> "active-keymap.txt";
+            case COLORS -> "active-colors.txt";
+            default -> null;
+        };
+    }
+    static SyncCategory selectionCategory(String entry) {
+        if ("active-keymap.txt".equals(entry)) return KEYMAPS;
+        if ("active-colors.txt".equals(entry)) return COLORS;
+        return null;
+    }
     private static final Set<String> TEXT_EXTENSIONS = Set.of("ft", "java", "kt", "kts", "groovy", "scala", "xml", "html", "htm", "css", "js", "ts", "jsx", "tsx", "json", "yaml", "yml", "properties", "txt", "md", "py", "sh", "sql", "php", "rb", "c", "h", "cpp", "cs", "go", "rs", "vue", "svg");
     public static SyncCategory ofPath(String path) {
         if (path.equals("plugins.txt")) return PLUGINS;

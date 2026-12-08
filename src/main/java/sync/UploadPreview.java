@@ -13,6 +13,7 @@ public final class UploadPreview {
     private final List<String> modified;
     private final List<String> deleted;
     private final List<SyncCategory> clearedCategories;
+    private final Snapshot uploadedSelection;
 
     UploadPreview(WebDavClient.RemoteState remote, Snapshot local, Set<SyncCategory> scope) throws IOException {
         remoteExists = remote.exists();
@@ -20,6 +21,7 @@ public final class UploadPreview {
         Snapshot before = remoteExists ? remote.snapshot() : new Snapshot(Map.of(), null);
         Snapshot after = before.replacing(local, scope);
         archive = after.encode();
+        uploadedSelection = after.filtered(scope);
         remotePlugins = scope.contains(SyncCategory.PLUGINS) ? before.plugins : null;
 
         var additions = new ArrayList<String>();
@@ -38,6 +40,14 @@ public final class UploadPreview {
             else if (after.plugins == null) deletions.add(SyncCategory.PLUGINS.root);
             else modifications.add(SyncCategory.PLUGINS.root);
         }
+        for (SyncCategory category : List.of(SyncCategory.KEYMAPS, SyncCategory.COLORS)) {
+            String oldScheme = before.activeSchemes.get(category);
+            String newScheme = after.activeSchemes.get(category);
+            if (Objects.equals(oldScheme, newScheme)) continue;
+            if (oldScheme == null) additions.add(category.selectionEntry());
+            else if (newScheme == null) deletions.add(category.selectionEntry());
+            else modifications.add(category.selectionEntry());
+        }
         added = List.copyOf(additions);
         modified = List.copyOf(modifications);
         deleted = List.copyOf(deletions);
@@ -46,7 +56,10 @@ public final class UploadPreview {
         after.files.keySet().forEach(path -> remaining.add(SyncCategory.ofPath(path)));
         if (after.plugins != null) remaining.add(SyncCategory.PLUGINS);
         var cleared = EnumSet.noneOf(SyncCategory.class);
-        deletions.forEach(path -> cleared.add(SyncCategory.ofPath(path)));
+        deletions.forEach(path -> {
+            SyncCategory category = SyncCategory.ofPath(path);
+            if (category != null) cleared.add(category);
+        });
         cleared.removeAll(remaining);
         clearedCategories = List.copyOf(cleared);
     }
@@ -57,6 +70,7 @@ public final class UploadPreview {
     public List<String> modified() { return modified; }
     public List<String> deleted() { return deleted; }
     public List<SyncCategory> clearedCategories() { return clearedCategories; }
+    public Snapshot uploadedSelection() { return uploadedSelection; }
 
     public String upload(WebDavClient client, String url, String user, String pass) throws IOException, InterruptedException {
         return client.uploadArchive(url, user, pass, archive, remoteExists, remoteEtag);
