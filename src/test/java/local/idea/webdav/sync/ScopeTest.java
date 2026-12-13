@@ -1,4 +1,4 @@
-package sync;
+package local.idea.webdav.sync;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,10 +48,11 @@ class ScopeTest {
         assertNull(Snapshot.decode(snapshot.encode()).plugins);
         assertThrows(IOException.class, () -> store.exportSnapshot("", only(SyncCategory.COLORS)));
         var remote = new Snapshot(Map.of("colors/cloud.xml", bytes("<scheme/>")), "cloud plugin");
-        String diff = store.previewDiff(remote, only(SyncCategory.KEYMAPS));
-        assertTrue(diff.contains("- keymaps/a.xml"));
-        assertFalse(diff.contains("colors/"));
-        assertFalse(diff.contains("cloud plugin"));
+        var preview = store.previewUpload(new WebDavClient.RemoteState(true, "\"v1\"", remote), "", only(SyncCategory.KEYMAPS));
+        assertEquals(List.of("keymaps/a.xml"), preview.added());
+        assertTrue(preview.modified().isEmpty());
+        assertTrue(preview.deleted().isEmpty());
+        assertNull(preview.remotePlugins());
     }
     @Test void templateTextAndNewXmlSafety(@TempDir Path dir) throws Exception {
         String velocity = "#if (${NAME})\nclass ${NAME} { <not-xml & raw> }\n#end\n";
