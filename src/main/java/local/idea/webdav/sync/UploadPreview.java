@@ -1,9 +1,17 @@
-package sync;
+package local.idea.webdav.sync;
 
 import java.io.IOException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
-/** 云端变更清单和确认上传时使用的同一份已校验 ZIP。 */
+/**
+ * Describes pending remote changes and holds the exact validated ZIP archive committed on upload.
+ */
 public final class UploadPreview {
     private final byte[] archive;
     private final boolean remoteExists;
@@ -29,24 +37,39 @@ public final class UploadPreview {
         var deletions = new ArrayList<String>();
         after.files.forEach((path, contents) -> {
             byte[] previous = before.files.get(path);
-            if (previous == null) additions.add(path);
-            else if (!Arrays.equals(previous, contents)) modifications.add(path);
+            if (previous == null) {
+                additions.add(path);
+            } else if (!Arrays.equals(previous, contents)) {
+                modifications.add(path);
+            }
         });
         before.files.keySet().forEach(path -> {
-            if (!after.files.containsKey(path)) deletions.add(path);
+            if (!after.files.containsKey(path)) {
+                deletions.add(path);
+            }
         });
         if (!Objects.equals(before.plugins, after.plugins)) {
-            if (before.plugins == null) additions.add(SyncCategory.PLUGINS.root);
-            else if (after.plugins == null) deletions.add(SyncCategory.PLUGINS.root);
-            else modifications.add(SyncCategory.PLUGINS.root);
+            if (before.plugins == null) {
+                additions.add(SyncCategory.PLUGINS.root);
+            } else if (after.plugins == null) {
+                deletions.add(SyncCategory.PLUGINS.root);
+            } else {
+                modifications.add(SyncCategory.PLUGINS.root);
+            }
         }
         for (SyncCategory category : List.of(SyncCategory.KEYMAPS, SyncCategory.COLORS)) {
             String oldScheme = before.activeSchemes.get(category);
             String newScheme = after.activeSchemes.get(category);
-            if (Objects.equals(oldScheme, newScheme)) continue;
-            if (oldScheme == null) additions.add(category.selectionEntry());
-            else if (newScheme == null) deletions.add(category.selectionEntry());
-            else modifications.add(category.selectionEntry());
+            if (Objects.equals(oldScheme, newScheme)) {
+                continue;
+            }
+            if (oldScheme == null) {
+                additions.add(category.selectionEntry());
+            } else if (newScheme == null) {
+                deletions.add(category.selectionEntry());
+            } else {
+                modifications.add(category.selectionEntry());
+            }
         }
         added = List.copyOf(additions);
         modified = List.copyOf(modifications);
@@ -54,25 +77,50 @@ public final class UploadPreview {
 
         var remaining = EnumSet.noneOf(SyncCategory.class);
         after.files.keySet().forEach(path -> remaining.add(SyncCategory.ofPath(path)));
-        if (after.plugins != null) remaining.add(SyncCategory.PLUGINS);
+        if (after.plugins != null) {
+            remaining.add(SyncCategory.PLUGINS);
+        }
         var cleared = EnumSet.noneOf(SyncCategory.class);
         deletions.forEach(path -> {
             SyncCategory category = SyncCategory.ofPath(path);
-            if (category != null) cleared.add(category);
+            if (category != null) {
+                cleared.add(category);
+            }
         });
         cleared.removeAll(remaining);
         clearedCategories = List.copyOf(cleared);
     }
 
-    public boolean remoteExists() { return remoteExists; }
-    public String remotePlugins() { return remotePlugins; }
-    public List<String> added() { return added; }
-    public List<String> modified() { return modified; }
-    public List<String> deleted() { return deleted; }
-    public List<SyncCategory> clearedCategories() { return clearedCategories; }
-    public Snapshot uploadedSelection() { return uploadedSelection; }
+    public boolean remoteExists() {
+        return remoteExists;
+    }
 
-    public String upload(WebDavClient client, String url, String user, String pass) throws IOException, InterruptedException {
+    public String remotePlugins() {
+        return remotePlugins;
+    }
+
+    public List<String> added() {
+        return added;
+    }
+
+    public List<String> modified() {
+        return modified;
+    }
+
+    public List<String> deleted() {
+        return deleted;
+    }
+
+    public List<SyncCategory> clearedCategories() {
+        return clearedCategories;
+    }
+
+    public Snapshot uploadedSelection() {
+        return uploadedSelection;
+    }
+
+    public String upload(WebDavClient client, String url, String user, String pass)
+            throws IOException, InterruptedException {
         return client.uploadArchive(url, user, pass, archive, remoteExists, remoteEtag);
     }
 }

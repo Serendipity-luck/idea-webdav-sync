@@ -1,4 +1,4 @@
-package sync;
+package local.idea.webdav.sync;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
@@ -213,7 +213,8 @@ class DownloadSyncTest {
         var plan = new SyncPlan(local, cloud, KEYMAPS, Map.of()).resolve(Map.of(ACTIVE_KEYS, SyncPlan.Choice.CLOUD));
 
         var legacyStorage = new ActiveSchemeSettings.State(config.resolve(legacy), "Legacy", Set.of("Legacy", "Cloud"));
-        assertThrows(IOException.class, () -> store.applyOnExit(context, plan, Map.of(SyncCategory.KEYMAPS, legacyStorage)));
+        IOException legacyError = assertThrows(IOException.class, () -> store.applyOnExit(context, plan, Map.of(SyncCategory.KEYMAPS, legacyStorage)));
+        assertTrue(legacyError.getMessage().contains("Unexpected scheme settings path"));
         assertArrayEquals(legacyOptions, read(legacy));
         assertTrue(store.baseline(context).isEmpty());
         assertFalse(Files.exists(config.resolve(actual)));
@@ -272,9 +273,11 @@ class DownloadSyncTest {
         var context = context("user");
         var other = context("other");
         var store = new SyncStore(config);
-        String marker = ".webdav-sync/applying-" + context.id() + "-KEYMAPS.properties";
-        String otherScope = ".webdav-sync/applying-" + context.id() + "-COLORS.properties";
-        String otherContext = ".webdav-sync/applying-" + other.id() + "-KEYMAPS.properties";
+        String marker = SyncStore.interruptionPath(context, KEYMAPS);
+        String otherScope = SyncStore.interruptionPath(context, COLORS);
+        String otherContext = SyncStore.interruptionPath(other, KEYMAPS);
+        String allCategoriesMarker = SyncStore.interruptionPath(context, java.util.EnumSet.allOf(SyncCategory.class));
+        assertTrue(Path.of(allCategoriesMarker).getFileName().toString().length() <= 120);
         String backup = ".webdav-sync/backup-before-crash.zip";
         write(backup, new Snapshot(Map.of(UPDATED, BASE), null).encode());
         byte[] interrupted = ("status=interrupted\nbackup=" + backup + "\n").getBytes(StandardCharsets.UTF_8);
@@ -293,6 +296,115 @@ class DownloadSyncTest {
         store.recordUnchanged(context, new SyncPlan(blank, blank, COLORS, Map.of()).resolve(Map.of()));
         assertEquals("success", store.lastResult().status());
         assertEquals(backup, store.lastResult().backup());
+    }
+
+    @Test void unavailableCloudSchemeIsSkippedUpFrontWithoutRestartLoop() throws Exception {
+        var selected = Map.of(SyncCategory.KEYMAPS, "Default");
+        var local = new ConfigStore(config).exportSnapshot(null, KEYMAPS, selected);
+        var store = new SyncStore(config);
+        var context = context("user");
+        store.recordUpload(context, local, KEYMAPS);
+
+        var cloud = new Snapshot(Map.of(), null, Map.of(SyncCategory.KEYMAPS, "MissingPluginKeymap"));
+        var available = Map.of(SyncCategory.KEYMAPS, Set.of("Default", "macOS"));
+        var plan = new SyncPlan(local, cloud, KEYMAPS, store.baseline(context), available);
+        assertTrue(plan.conflicts().isEmpty());
+        assertEquals(List.of(SyncCategory.KEYMAPS), plan.skippedActiveSchemes());
+        var resolved = plan.resolve(Map.of());
+        assertTrue(resolved.changes().isEmpty());
+        assertEquals(List.of(SyncCategory.KEYMAPS), resolved.skippedActiveSchemes());
+
+        store.recordUnchanged(context, resolved);
+        assertEquals(SyncStore.STATUS_SUCCESS, store.lastResult().status());
+        assertEquals(List.of(SyncCategory.KEYMAPS), store.lastResult().skipped());
+        assertEquals(Snapshot.sha("Default".getBytes(StandardCharsets.UTF_8)), store.baseline(context).get(ACTIVE_KEYS));
+    }
+
+    @Test void bundledEditableColorSchemeOverrideRemovalIsNotTreatedAsUnavailable() throws Exception {
+        byte[] override = "<scheme name='_@user_Dark' parent_scheme='Darcula'/>".getBytes(StandardCharsets.UTF_8);
+        write("colors/_@user_Dark.icls", override);
+        var store = new SyncStore(config);
+        var context = context("user");
+        var localBefore = new ConfigStore(config).exportSnapshot(null, COLORS, Map.of(SyncCategory.COLORS, "_@user_Dark"));
+        store.recordUpload(context, localBefore, COLORS);
+
+        var cloud = new Snapshot(Map.of(), null, Map.of(SyncCategory.COLORS, "_@user_Dark"));
+        var available = Map.of(SyncCategory.COLORS, Set.of("Dark", "_@user_Dark", "Default"));
+        var plan = new SyncPlan(localBefore, cloud, COLORS, store.baseline(context), available);
+        assertTrue(plan.conflicts().isEmpty());
+        assertTrue(plan.skippedActiveSchemes().isEmpty());
+
+        String colorsOption = "options/colors.scheme.xml";
+        var switchContext = context("other");
+        var switchPlan = new SyncPlan(
+                new ConfigStore(config).exportSnapshot(null, COLORS, Map.of(SyncCategory.COLORS, "Default")),
+                cloud, COLORS, Map.of(), available
+        ).resolve(Map.of("active-colors.txt", SyncPlan.Choice.CLOUD));
+        store.applyOnExit(switchContext, switchPlan, Map.of(
+                SyncCategory.COLORS, new ActiveSchemeSettings.State(config.resolve(colorsOption), "Default", Set.of("Dark", "_@user_Dark", "Default"))
+        ));
+        assertTrue(store.lastResult().skipped().isEmpty());
+        assertTrue(Files.readString(config.resolve(colorsOption)).contains("name=\"_@user_Dark\""));
+    }
+
+    @Test void caseInsensitivePathCollisionIsRejectedEarlyInSyncPlan() throws Exception {
+        write("keymaps/Foo.xml", BASE);
+        var local = local(KEYMAPS);
+        var cloud = new Snapshot(Map.of("keymaps/foo.xml", CLOUD), null);
+        assertThrows(IOException.class, () -> new SyncPlan(local, cloud, KEYMAPS, Map.of()));
+    }
+
+    @Test void recordUnchangedClearsPreviousFailedStatusAndDismissClearsStaleMarkers() throws Exception {
+        var store = new SyncStore(config);
+        var context = context("user");
+        store.recordFailure(new IOException("Transient failure"));
+        assertEquals(SyncStore.STATUS_FAILED, store.lastResult().status());
+
+        var blank = new Snapshot(Map.of(), null);
+        store.recordUnchanged(context, new SyncPlan(blank, blank, KEYMAPS, Map.of()).resolve(Map.of()));
+        assertEquals(SyncStore.STATUS_SUCCESS, store.lastResult().status());
+
+        String stale = SyncStore.interruptionPath(context("other"), COLORS);
+        write(stale, "status=interrupted\nbackup=.webdav-sync/old.zip\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(SyncStore.STATUS_INTERRUPTED, store.lastResult().status());
+        store.dismissInterruptions();
+        assertEquals(SyncStore.STATUS_SUCCESS, store.lastResult().status());
+    }
+
+    @Test void interruptedRetryWithOnlySkippedActiveSchemeStillClearsMarker() throws Exception {
+        var store = new SyncStore(config);
+        var context = context("user");
+        String marker = SyncStore.interruptionPath(context, KEYMAPS);
+        String backup = ".webdav-sync/backup-prior.zip";
+        write(marker, ("status=interrupted\nbackup=" + backup + "\n").getBytes(StandardCharsets.UTF_8));
+
+        var local = new ConfigStore(config).exportSnapshot(null, KEYMAPS, Map.of(SyncCategory.KEYMAPS, "Current"));
+        var cloud = new Snapshot(Map.of(), null, Map.of(SyncCategory.KEYMAPS, "Unavailable"));
+        var plan = new SyncPlan(local, cloud, KEYMAPS, Map.of()).resolve(Map.of(ACTIVE_KEYS, SyncPlan.Choice.CLOUD));
+        Path options = config.resolve("options/windows/keymap.xml");
+        store.applyOnExit(context, plan, Map.of(
+                SyncCategory.KEYMAPS, new ActiveSchemeSettings.State(options, "Current", Set.of("Current"))
+        ));
+
+        assertFalse(Files.exists(config.resolve(marker)));
+        assertEquals(SyncStore.STATUS_SUCCESS, store.lastResult().status());
+        assertEquals(List.of(SyncCategory.KEYMAPS), store.lastResult().skipped());
+        assertEquals(backup, store.lastResult().backup());
+    }
+
+    @Test void symlinkedConfigAncestorWorksForActiveSchemeOptionPath(@TempDir Path rootTmp) throws Exception {
+        Path realConfig = Files.createDirectory(rootTmp.resolve("real-config"));
+        Path symlinkConfig = Files.createSymbolicLink(rootTmp.resolve("link-config"), realConfig);
+        var store = new SyncStore(symlinkConfig);
+        var context = context("user");
+        var local = new Snapshot(Map.of(), null, Map.of(SyncCategory.KEYMAPS, "Default"));
+        var cloud = new Snapshot(Map.of(), null, Map.of(SyncCategory.KEYMAPS, "Cloud"));
+        var plan = new SyncPlan(local, cloud, KEYMAPS, Map.of()).resolve(Map.of(ACTIVE_KEYS, SyncPlan.Choice.CLOUD));
+        Path optionViaSymlink = symlinkConfig.resolve("options/mac/keymap.xml");
+        store.applyOnExit(context, plan, Map.of(
+                SyncCategory.KEYMAPS, new ActiveSchemeSettings.State(optionViaSymlink, "Default", Set.of("Default", "Cloud"))
+        ));
+        assertTrue(Files.readString(realConfig.resolve("options/mac/keymap.xml")).contains("name=\"Cloud\""));
     }
 
     private static SyncStore.Context context(String user) throws IOException {

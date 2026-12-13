@@ -1,4 +1,4 @@
-package sync;
+package local.idea.webdav.sync;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;

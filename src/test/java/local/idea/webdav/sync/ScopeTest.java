@@ -1,4 +1,4 @@
-package sync;
+package local.idea.webdav.sync;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

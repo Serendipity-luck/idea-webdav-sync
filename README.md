@@ -78,7 +78,7 @@ curl -fL --connect-timeout 10 --max-time 45 \
   https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/1.12.2/junit-platform-console-standalone-1.12.2.jar \
   -o .task-tmp/junit.jar
 javac --release 21 --add-modules jdk.httpserver -cp .task-tmp/junit.jar \
-  -d .task-tmp/classes src/main/java/sync/*.java src/test/java/sync/*.java
+  -d .task-tmp/classes src/main/java/local/idea/webdav/sync/*.java src/test/java/local/idea/webdav/sync/*.java
 java --add-modules jdk.httpserver -jar .task-tmp/junit.jar execute \
   --class-path .task-tmp/classes --scan-class-path --disable-ansi-colors
 rm -rf .task-tmp
